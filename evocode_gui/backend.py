@@ -130,9 +130,10 @@ class Backend:
         return {True: "OPT_DEBUG=RUN", False: "OPT_DEBUG=STOP", None: "OPT_DEBUG not found"}.get(state)
 
     def _ssh_kwargs(self, password: str, key_file: str, modern: bool) -> dict:
+        known_hosts = str(Path(self.session.known_hosts).expanduser()) if self.session.known_hosts else None
         return {"user": "root", "password": password or None,
                 "key_filename": key_file or None, "port": 22, "modern": modern,
-                "known_hosts": self.session.known_hosts}
+                "known_hosts": known_hosts}
 
     def pull_nbt(self, host: str, output: str, password: str = "", key_file: str = "",
                  modern: bool = False) -> Path:

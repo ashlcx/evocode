@@ -247,7 +247,8 @@ def test_opt_debug_probe_uses_ssh_parameter_names(monkeypatch, tmp_path):
     assert backend.read_opt_debug("nbt.invalid", password="test-password") == "OPT_DEBUG=RUN"
     pull.assert_called_once_with(
         "nbt.invalid", root.STARTER_PATH, user="root", password="test-password",
-        key_filename=None, port=22, modern=False, known_hosts=backend.session.known_hosts,
+        key_filename=None, port=22, modern=False,
+        known_hosts=str(Path(backend.session.known_hosts).expanduser()),
     )
 
 
