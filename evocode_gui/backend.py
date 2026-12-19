@@ -119,6 +119,16 @@ class Backend:
     def check_ssh(self, host: str):
         return root.check_ports(host)
 
+    def read_opt_debug(self, host: str, password: str = "", key_file: str = "",
+                       modern: bool = False) -> str:
+        conn = self._ssh_kwargs(password, key_file, modern)
+        try:
+            data = fw.pull(host, root.STARTER_PATH, **conn)
+        except (FileNotFoundError, IOError):
+            data = fw.pull(host, root.STARTER_PATH + ".orig", **conn)
+        state = root.is_enabled(data.decode("latin-1"))
+        return {True: "OPT_DEBUG=RUN", False: "OPT_DEBUG=STOP", None: "OPT_DEBUG not found"}.get(state)
+
     def _ssh_kwargs(self, password: str, key_file: str, modern: bool) -> dict:
         return {"user": "root", "password": password or None,
                 "key_filename": key_file or None, "port": 22, "modern": modern,

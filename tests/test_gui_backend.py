@@ -9,7 +9,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from evocode import fsc as F, srec
+from evocode import fsc as F, root, srec
 from evocode_gui import hutool_backend
 from evocode_gui.backend import Backend
 from evocode_gui.debug_log import DebugLog
@@ -237,6 +237,18 @@ def test_persistent_debug_log_redacts_secrets(tmp_path):
     assert "Traceback (most recent call last):" in content
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_opt_debug_probe_uses_ssh_parameter_names(monkeypatch, tmp_path):
+    backend = _backend(tmp_path)
+    pull = Mock(return_value=b"<Module><Service><Name>OPT_DEBUG</Name>"
+                             b"<RequestState>RUN</RequestState></Service></Module>")
+    monkeypatch.setattr("evocode_gui.backend.fw.pull", pull)
+    assert backend.read_opt_debug("nbt.invalid", password="test-password") == "OPT_DEBUG=RUN"
+    pull.assert_called_once_with(
+        "nbt.invalid", root.STARTER_PATH, user="root", password="test-password",
+        key_filename=None, port=22, modern=False, known_hosts=backend.session.known_hosts,
+    )
 
 
 def test_hutool_unavailable_is_clean(monkeypatch):

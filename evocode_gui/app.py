@@ -450,18 +450,8 @@ class App:
         self._run("Probe dev ports", lambda: self.backend.check_ssh(self.ssh_host.get()))
 
     def check_opt_debug(self):
-        args = self._ssh_args()
-        self._run("Read OPT_DEBUG state", lambda: self._opt_debug(args))
-
-    def _opt_debug(self, args):
-        from evocode import fw, root
-        host = args.pop("host")
-        try:
-            data = fw.pull(host, root.STARTER_PATH, **args)
-        except (FileNotFoundError, IOError):
-            data = fw.pull(host, root.STARTER_PATH + ".orig", **args)
-        state = root.is_enabled(data.decode("latin-1"))
-        return {True: "OPT_DEBUG=RUN", False: "OPT_DEBUG=STOP", None: "OPT_DEBUG not found"}.get(state)
+        self._run("Read OPT_DEBUG state",
+                  lambda: self.backend.read_opt_debug(**self._ssh_args()))
 
     def generate_key(self):
         output = self._output("New private owner key", "owner-key.json")
