@@ -30,6 +30,7 @@ Source = "https://github.com/FreZZZeR/evocode"
 
 [project.scripts]
 evocode = "evocode.cli:main"
+evocode-gui = "evocode_gui.__main__:main"
 
 [tool.setuptools]
-packages = ["evocode"]
+packages = ["evocode", "evocode_gui"]

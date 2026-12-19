@@ -16,7 +16,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Tuple
 
-from . import __version__, coding, consent, l3, srec
+from . import __version__, coding, consent, l3, srec, workflow
 from .hsfz import Hsfz, HsfzError, TGT_HU
 from .uds import Uds, UdsError
 
@@ -176,24 +176,10 @@ def cmd_reset(a) -> int:
 
 
 def cmd_read(a) -> int:
-    mem: srec.Mem = {}
-    chunks = []
     with Hsfz(a.host) as h:
-        u = Uds(h, a.target)
-        vin = u.read_vin()
-        for dg in CODING_DGS:
-            try:
-                page = u.read_did(dg)
-            except UdsError:
-                continue                       # datagroup absent on this variant
-            base = dg << 8
-            for i, b in enumerate(page):
-                mem[base + i] = b
-            chunks.append((base, len(page), 3))           # S2: 24-bit address, BMW's convention
-    meta = {"header": "S0030000FC", "chunks": chunks,
-            "trailer": [srec.count_record(len(chunks)), "S804000000FB"]}
+        mem, meta, vin = workflow.read_coding(Uds(h, a.target))
     Path(a.out).write_text(srec.emit(mem, meta))
-    print("VIN %s: backed up %d datagroups -> %s" % (vin, len(chunks), a.out))
+    print("VIN %s: backed up %d datagroups -> %s" % (vin, len(meta["chunks"]), a.out))
     print("Keep this file: writing it back is a clean, already-signed revert.")
     return 0
 
@@ -543,15 +529,20 @@ def cmd_fsc_apply(a) -> int:
     from . import fsc as F
     store_rco = int(a.store_rco, 0) if a.store_rco else F.RCO_STORE
     files = sorted(glob.glob(str(Path(a.fsc_dir) / "*.fsc")))
-    toks = {F.parse(Path(f).read_bytes())["appno"]: Path(f).read_bytes() for f in files}
+    toks = [Path(f).read_bytes() for f in files]
     if not toks:
         print("no .fsc files in %s (mint some first)" % a.fsc_dir, file=sys.stderr)
+        return 2
+    try:
+        records = workflow.validate_tokens(toks)
+    except ValueError as e:
+        print("ERROR: %s" % e, file=sys.stderr)
         return 2
     if not a.commit:
         print("-- DRY RUN -- would send (no bytes written); needs the installed anchor to be YOUR key:")
         print("  10 03 ; 27 01 -> seed ; 27 02 <L3 key>")
-        for app, t in toks.items():
-            print("  31 01 %04X %02X <SWID %s + %s FSC %dB>   store %s"
+        for app, index, t in records:
+            print("  31 01 %04X %02X <SWID %s + %s FSC %dB>   store 0x%04X"
                   % (F.SWT_RID, store_rco, F.swid_of(t).hex(), "base32" if a.base32 else "raw", len(t), app))
         print("  then read-back (RCO 0x%02X) + 11 01 reset. Re-run with --host, --l3-key and --commit." % F.RCO_READ)
         return 0
@@ -560,27 +551,37 @@ def cmd_fsc_apply(a) -> int:
         return 2
     consent.owned_vin()
     l3_key = json.loads(Path(a.l3_key).read_text())
+    failed = False
     with Hsfz(a.host) as h:
         u = Uds(h, a.target)
-        consent.assert_owned(u.read_vin())
-        u.session(0x03)
-        seed = u.request_seed(0x01, 0x00000000)
-        u.send_key(0x02, l3.sign_seed(seed, l3_key, user_id=0x00000000))
-        print("SecurityAccess unlocked")
-        for app, t in toks.items():
-            try:
-                u.routine(0x01, F.SWT_RID, bytes([store_rco]) + F.store_payload(t, a.base32))
+        stored = workflow.store_fscs(u, toks, l3_key, store_rco=store_rco, base32=a.base32)
+        print("SecurityAccess unlocked; VIN confirmed")
+        for result in stored:
+            app = "0x%04X" % result.appno
+            if result.error:
+                failed = True
+                print("  stored %s FAILED: %s" % (app, result.error))
+            else:
                 print("  stored %s OK" % app)
-            except UdsError as e:
-                print("  stored %s FAILED: %s" % (app, e))
         print("read-back:")
-        for app, t in toks.items():
-            try:
-                r = u.routine(0x01, F.SWT_RID, bytes([F.RCO_READ]) + F.swid_of(t))
-                print("  %s  %s" % (app, r[4:].hex() or "(ok)"))
-            except UdsError as e:
-                print("  %s  %s" % (app, e))
-        u.reset(0x01)
+        try:
+            batch = workflow.read_fscs(u, [(r.appno, r.upgrade_index) for r in stored])
+            failed = failed or batch.cleanup_error is not None
+            for warning in batch.warnings:
+                print("warning: %s" % warning, file=sys.stderr)
+            by_swid = {(r.appno, r.upgrade_index): r for r in batch.results}
+            for app, index, token in records:
+                result = by_swid[(app, index)]
+                if result.state == "present" and result.token == token:
+                    print("  0x%04X  byte-identical" % app)
+                else:
+                    failed = True
+                    print("  0x%04X  verification FAILED: %s" % (app, result.detail))
+        finally:
+            u.reset(0x01)
+    if failed:
+        print("FAILED: not every FSC stored and read back byte-identically.", file=sys.stderr)
+        return 1
     print("done; reboot + verify features. Revert = restore stock blobB (your --backup), or `fsc disable`.")
     return 0
 
@@ -648,51 +649,26 @@ def cmd_fsc_read(a) -> int:
 
             h.uds_observer = observe
         u = Uds(h, a.target)
-
-        def change_session(sub: int) -> None:
-            if u.session(sub)[:2] != bytes([0x50, sub]):
-                raise RuntimeError("unexpected session echo")
-
-        session_changed = False
-        cleanup_failed = False
         try:
-            for sub in read_sessions:
-                try:
-                    change_session(sub)
-                except (UdsError, RuntimeError, HsfzError, OSError) as e:
-                    failure = "UDS session change 10 %02X failed: %s" % (sub, e)
-                    if sub == session_swt and isinstance(e, UdsError) and e.nrc in (0x11, 0x12, 0x7E, 0x7F):
-                        print("warning: %s. Continuing with FSC reads in 0x03." % failure, file=sys.stderr)
-                        continue
-                    print("error: %s" % failure, file=sys.stderr)
-                    return 2
-                session_changed = True
-            for app in appnos:
-                try:
-                    r = u.routine(0x01, F.SWT_RID, read_option + F.swid(app, a.upgrade_index))
-                    if len(r) < 6 or not r.startswith(read_response):
-                        raise ValueError("invalid GetFSC response header or missing RoutineStatus")
-                    status = r[5]
-                    if status == 0xF6:
-                        print("  0x%04X  not present / GetFSC RoutineStatus 0xF6 (FSC_NOT_EXISTENT)" % app)
-                        continue
-                    if status:
-                        raise ValueError("GetFSC RoutineStatus 0x%02X" % status)
-                    if len(r) == 6:
-                        raise ValueError("GetFSC returned no FSC data")
-                    print("  0x%04X  present      %s" % (app, r[4:].hex()))
-                except (UdsError, ValueError) as e:
-                    print("  0x%04X  read failed (FSC status unknown) / %s" % (app, e))
-                except RuntimeError:
-                    print("  0x%04X  read failed (FSC status unknown) / invalid GetFSC response" % app)
-        finally:
-            if session_changed:
-                try:
-                    change_session(session_default)
-                except (UdsError, RuntimeError, HsfzError, OSError) as e:
-                    print("error: UDS session change 10 01 failed: %s" % e, file=sys.stderr)
-                    cleanup_failed = True
-    return 2 if cleanup_failed else 0
+            batch = workflow.read_fscs(u, [(app, a.upgrade_index) for app in appnos])
+        except workflow.FscSessionError as e:
+            print("error: %s" % e, file=sys.stderr)
+            if e.cleanup_error:
+                print("error: %s" % e.cleanup_error, file=sys.stderr)
+            return 2
+        for warning in batch.warnings:
+            print("warning: %s" % warning, file=sys.stderr)
+        for result in batch.results:
+            if result.state == "present":
+                wire_status = bytes([F.RCO_READ, result.routine_status]) + result.token
+                print("  0x%04X  present      %s" % (result.appno, wire_status.hex()))
+            elif result.state == "missing":
+                print("  0x%04X  %s" % (result.appno, result.detail))
+            else:
+                print("  0x%04X  read failed (FSC status unknown) / %s" % (result.appno, result.detail))
+        if batch.cleanup_error:
+            print("error: %s" % batch.cleanup_error, file=sys.stderr)
+    return 2 if batch.cleanup_error else 0
 
 
 def cmd_fsc_disable(a) -> int:
@@ -786,29 +762,8 @@ def _root_flash(a, cfg_data: bytes, label: str) -> int:
     l3_key = json.loads(Path(a.l3_key).read_text())
     print("COMMIT: %s" % label)
     with Hsfz(a.host) as h:
-        u = Uds(h, a.target)
-        vin = u.read_vin()
-        consent.assert_owned(vin)
-        print("VIN %s confirmed" % vin)
-
-    h = Hsfz(a.host)
-    wrote = False
-    try:
-        wrote = swdl.apply_flash(h, img, target=a.target, reset_timeout=a.reset_timeout,
-                                 key=l3_key, btld=btld, log=print)
-    finally:
-        try:
-            h.stop_tester_present()
-        except Exception:
-            pass
-        try:
-            swdl.teardown(h, target=a.target, log=print)
-        except Exception as e:
-            print("  [finalize warn] %s" % e)
-        try:
-            h.close()
-        except Exception:
-            pass
+        wrote = workflow.flash_starter(h, cfg_data, l3_key, btld=btld, target=a.target,
+                                       reset_timeout=a.reset_timeout, log=print)
     return 0 if wrote else 1
 
 

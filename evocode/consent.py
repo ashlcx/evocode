@@ -23,10 +23,10 @@ def owned_vin() -> str:
     return vin
 
 
-def assert_owned(connected_vin: str) -> None:
-    want = owned_vin()
+def assert_owned(connected_vin: str, expected_vin: str = None) -> None:
+    # GUI callers pass the independently entered VIN; CLI callers keep using the environment.
+    want = owned_vin() if expected_vin is None else expected_vin.strip()
+    if not want:
+        raise ConsentError("enter the VIN of the car you own before any write.")
     if connected_vin.strip() != want:
-        raise ConsentError(
-            "connected VIN %r != %s (%r) — refusing to write to a car you have not confirmed you own."
-            % (connected_vin, ENV_VIN, want)
-        )
+        raise ConsentError("connected VIN does not match the confirmed owner VIN; refusing to write")

@@ -52,6 +52,16 @@ pip install "evocode[ssh]"          # + paramiko — for `fw` (file install over
 pip install "evocode[crypto]"       # + cryptography + openssl — for recover-key / build-catalog
 ```
 
+## Desktop GUI (experimental)
+
+`evocode-gui` (or `python -m evocode_gui`) opens the step-based Tkinter CarPlay/owner-CA
+workflow: inspect and back up, enable SSH, identify/patch the FSC anchor, install
+NBTCarHU, mint/apply with strict read-back, verify and roll back. It uses the same
+library workflows as the CLI and has optional integration with a separately installed
+`hutool-linux` for its USB SSH-enable route. See [the GUI guide](evocode_gui/README.md)
+for the validation limits and safety model. The GUI does not claim live-hardware
+validation or replace the real-phone and rollback checks.
+
 ## Quickstart
 
 ```bash
