@@ -58,8 +58,16 @@ editor or one-button activation. Coding changes themselves remain in the CLI.
 `evocode-gui-session.json` records artifact paths, sizes and SHA-256 hashes. It
 never stores the owner/connected VIN, SSH password, private key material or raw FSC
 bytes. Private key files are created mode `0600`; the workspace is requested as
-`0700` on POSIX. The activity log omits VINs, credentials and token bytes. Selected
-recorded files are hash-checked again before patching, installation, apply or rollback.
+`0700` on POSIX. Selected recorded files are hash-checked again before patching,
+installation, apply or rollback.
+
+The activity view is also appended to
+`${XDG_STATE_HOME:-~/.local/state}/evocode/evocode-gui.log` (four 1 MiB rotated
+backups, mode `0600` on POSIX). Errors include sanitized tracebacks for offline
+debugging. Entered VINs/passwords and patterns matching VINs, private keys, secret
+JSON fields and long key/token encodings are redacted. Logs still contain useful
+diagnostic details such as timestamps, hosts, artifact paths, versions and operation
+results; review them before sharing.
 
 Operations run on one non-daemon worker. The window refuses to close while one is
 active and there is no mid-flash cancel button. This is an in-process guard, not a

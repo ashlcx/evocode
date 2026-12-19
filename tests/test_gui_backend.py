@@ -12,6 +12,7 @@ import pytest
 from evocode import fsc as F, srec
 from evocode_gui import hutool_backend
 from evocode_gui.backend import Backend
+from evocode_gui.debug_log import DebugLog
 from evocode_gui.session import Session
 
 VIN = "WBA0TEST000000001"
@@ -209,6 +210,33 @@ def test_coding_gate_requires_exact_cafd_metadata(tmp_path):
     catalog.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="exactly match"):
         backend.inspect_coding_gate(str(ncd), str(catalog))
+
+
+def test_persistent_debug_log_redacts_secrets(tmp_path):
+    path = tmp_path / "state" / "evocode-gui.log"
+    log = DebugLog(path)
+    password = "correct horse battery staple"
+    fsc_vin = "SHORTVIN9"
+    other_vin = "WBA0TEST000000002"
+    modulus = "ab" * 128
+    token = "01" * 188
+    log.set_secrets(VIN, password, fsc_vin, "")
+
+    safe = log.write("ERROR VIN=%s other=%s password=%s fsc_vin=%s key=%s token=%s"
+                     % (VIN, other_vin, password, fsc_vin, modulus, token))
+    log.write('{"d_hex": "deadbeef", "operation": "read"}')
+    log.write("-----BEGIN PRIVATE KEY-----\nsensitive-key-material\n-----END PRIVATE KEY-----")
+    log.write("Traceback (most recent call last):\nValueError: " + password)
+    log.close()
+    content = path.read_text()
+
+    for secret in (VIN, other_vin, password, fsc_vin, modulus, token, "deadbeef", "sensitive-key-material"):
+        assert secret not in content
+    assert "<redacted:vin>" in safe and "<redacted:secret>" in safe
+    assert '"operation": "read"' in content
+    assert "Traceback (most recent call last):" in content
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
 
 
 def test_hutool_unavailable_is_clean(monkeypatch):

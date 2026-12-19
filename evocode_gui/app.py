@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import platform
 from pathlib import Path
+import sys
 import tkinter as tk
+import traceback
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from evocode import consent
+from evocode import __version__, consent
 from evocode.hsfz import TGT_HU
 
 from . import hutool_backend
 from .backend import Backend
 from .controller import Controller
+from .debug_log import DebugLog
 from .session import Session
 
 
@@ -58,6 +62,10 @@ class App:
         self.usb_mount = tk.StringVar()
 
         self._build()
+        self.debug_log = DebugLog()
+        self.window.report_callback_exception = self._callback_error
+        self.log("Debug log: %s" % self.debug_log.path)
+        self.log("evocode %s; Python %s; %s" % (__version__, sys.version.split()[0], platform.platform()))
         self.window.after(100, self._poll)
 
     def _build(self):
@@ -91,7 +99,7 @@ class App:
         self._rollback_tab()
 
         ttk.Label(outer, textvariable=self.status, wraplength=1020).pack(fill="x")
-        ttk.Label(outer, text="Activity log (VINs, passwords, private keys and token bytes are redacted/not recorded)") \
+        ttk.Label(outer, text="Activity + on-disk debug log (VINs, credentials, keys and token bytes redacted)") \
             .pack(anchor="w")
         self.log_text = tk.Text(outer, height=10, wrap="word", state="disabled")
         self.log_text.pack(fill="both", expand=False, pady=(4, 0))
@@ -346,6 +354,8 @@ class App:
                 for button in self.buttons:
                     button.configure(state="normal")
                 self.log("ERROR: " + label + ": " + self._safe(payload))
+                self.debug_log.write("".join(traceback.format_exception(
+                    type(payload), payload, payload.__traceback__)))
                 messagebox.showerror(label, self._safe(payload))
             elif kind == "done":
                 self.status.set(label + " — finished")
@@ -363,20 +373,25 @@ class App:
         self.window.after(100, self._poll)
 
     def _redact(self, text):
-        for secret in (self.connected_vin, self.owner_vin.get(), self.password.get()):
-            if secret:
-                text = text.replace(secret, "<redacted>")
-        return text
+        self.debug_log.set_secrets(self.connected_vin, self.owner_vin.get(), self.password.get(),
+                                   self.fsc_vin.get())
+        return self.debug_log.redact(str(text))
 
     def _safe(self, error):
         return self._redact(str(error)) or error.__class__.__name__
 
     def log(self, text):
-        text = self._redact(str(text))
+        self.debug_log.set_secrets(self.connected_vin, self.owner_vin.get(), self.password.get(),
+                                   self.fsc_vin.get())
+        text = self.debug_log.write(str(text))
         self.log_text.configure(state="normal")
         self.log_text.insert("end", text + "\n")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
+
+    def _callback_error(self, error_type, error, tb):
+        self.log("ERROR: UI callback: " + self._safe(error))
+        self.debug_log.write("".join(traceback.format_exception(error_type, error, tb)))
 
     def _show_result(self, label, result):
         if isinstance(result, dict):
@@ -547,6 +562,8 @@ class App:
         except Exception:
             if not messagebox.askyesno("Close", "Session could not be saved. Close anyway?"):
                 return
+        self.log("GUI closed")
+        self.debug_log.close()
         self.window.destroy()
 
 
